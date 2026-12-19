@@ -18,4 +18,7 @@ public interface AccountServiceClient {
 
     @PutMapping("/api/v1/accounts/{accountNumber}/credit")
     String creditBalance(@PathVariable String accountNumber, @RequestParam BigDecimal amount);
+
+    @PutMapping("/api/v1/accounts/{accountNumber}/refund")
+    String refundBalance(@PathVariable String accountNumber, @RequestParam BigDecimal amount);
 }

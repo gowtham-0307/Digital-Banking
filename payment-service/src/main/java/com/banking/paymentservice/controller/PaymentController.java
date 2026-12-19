@@ -11,8 +11,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Map;
-
 @RestController
 @RequestMapping("/api/v1/payments")
 @Slf4j
@@ -28,11 +26,18 @@ public class PaymentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(paymentService.createPaymentOrder(request));
     }
 
-    //Razorpay webhook endpoint
+    // Razorpay webhook endpoint (expects raw JSON body for HMAC signature verification)
     @PostMapping("/webhook")
-    public ResponseEntity<String> handleWebhook(@RequestBody Map<String, Object> payload){
-        paymentService.handleWebhook(payload);
-        return ResponseEntity.ok("Webhook Processed");
+    public ResponseEntity<String> handleWebhook(
+            @RequestBody String rawPayload,
+            @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature) {
+        try {
+            paymentService.handleWebhook(rawPayload, signature);
+            return ResponseEntity.ok("Webhook Processed");
+        } catch (SecurityException e) {
+            log.warn("Rejected webhook request: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Invalid webhook signature");
+        }
     }
 
 }

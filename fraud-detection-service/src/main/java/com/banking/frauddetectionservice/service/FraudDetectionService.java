@@ -13,7 +13,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -84,23 +83,24 @@ public class FraudDetectionService {
 
         // Pattern 2: Amount check
         // average amount is too large
-        if(isAmountSuspicious(accountNumber, amount)){
-            return new FraudCheckResult(true, "Unusual transaction amount. " +
-                    "exceeds 3x your average");
+        if (isAmountSuspicious(accountNumber, amount)) {
+            return new FraudCheckResult(true, String.format(
+                    "Unusual transaction amount. Exceeds %.0fx your average", suspiciousAmountMultiplier));
         }
 
-        // Pattern 2: Balance check
-        // transaction amount is more than 90%
-        if(senderBalance.compareTo(BigDecimal.ZERO) > 0
-            && isBalanceCheckFailed(senderBalance, amount)){
-            return new FraudCheckResult(true, "transaction exceeds 90% of account Balance");
+        // Pattern 3: Balance check
+        // transaction amount exceeds configured balance percentage
+        if (senderBalance.compareTo(BigDecimal.ZERO) > 0
+                && isBalanceCheckFailed(senderBalance, amount)) {
+            return new FraudCheckResult(true, String.format(
+                    "Transaction exceeds %.0f%% of account balance", maxBalancePercentage * 100));
         }
 
         return new FraudCheckResult(false, null);
     }
 
     private boolean isVelocityExceded(String accountNumber){
-        String key = "fraud:veocity " + accountNumber;
+        String key = "fraud:velocity:" + accountNumber;
         Long count = redisTemplate.opsForValue().increment(key);
 
         if(count != null && count == 1){
@@ -112,7 +112,7 @@ public class FraudDetectionService {
     }
 
     private boolean isAmountSuspicious(String accountNumber, BigDecimal amount){
-        String avgKey = "fraud:avg_amount" + accountNumber;
+        String avgKey = "fraud:avg_amount:" + accountNumber;
         String avgStr = redisTemplate.opsForValue().get(avgKey);
 
         if(avgStr == null){
@@ -123,7 +123,7 @@ public class FraudDetectionService {
         BigDecimal avgAmount = new BigDecimal(avgStr);
         BigDecimal threshold = avgAmount.multiply(BigDecimal.valueOf(suspiciousAmountMultiplier));
 
-        // update running avaerage
+        // update running average
         BigDecimal newAvg = avgAmount.add(amount).divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP);
 
         redisTemplate.opsForValue().set(avgKey, newAvg.toString());
@@ -137,17 +137,9 @@ public class FraudDetectionService {
     private boolean isBalanceCheckFailed(BigDecimal senderBalance, BigDecimal amount){
         BigDecimal maxAllowed = senderBalance.multiply(BigDecimal.valueOf(maxBalancePercentage));
 
-        log.info("Balance check - amount: {} maxAllwed: {} suspicious: {}",
+        log.info("Balance check - amount: {} maxAllowed: {} suspicious: {}",
                 amount, maxAllowed, amount.compareTo(maxAllowed)>0);
 
         return amount.compareTo(maxAllowed)>0;
     }
-
-
-
-
-
-
-
-
 }

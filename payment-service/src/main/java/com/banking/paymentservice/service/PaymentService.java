@@ -8,13 +8,12 @@ import com.banking.paymentservice.repository.PaymentRepository;
 import com.razorpay.Order;
 import com.razorpay.RazorpayClient;
 import com.razorpay.RazorpayException;
+import com.razorpay.Utils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.logging.log4j.message.StringFormattedMessage;
 import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.mail.MailParseException;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -38,6 +37,9 @@ public class PaymentService {
     @Value("${razorpay.key-secret}")
     private String keySecret;
 
+    @Value("${razorpay.webhook-secret:}")
+    private String webhookSecret;
+
     /*
     Create Razorpay payment order
     1. create order in Razorpay
@@ -45,29 +47,33 @@ public class PaymentService {
     3. Return order details to frontend
     4. Frontend shows Razorpay checkout
     5. User pays
-    6. Razorpay call Webhook
+    6. Razorpay calls Webhook
      */
     public PaymentOrderResponse createPaymentOrder(CreatePaymentRequest request) throws RazorpayException {
-        log.info("Created payment order for the account: {} and the amount is: {}",
+        log.info("Creating payment order for account: {} amount: {}",
                 request.getAccountNumber(), request.getAmount());
+
+        if (keyId == null || keyId.isBlank() || keySecret == null || keySecret.isBlank()) {
+            throw new IllegalStateException("Razorpay credentials are not configured. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.");
+        }
 
         RazorpayClient razorpayClient = new RazorpayClient(keyId, keySecret);
 
-        //Convert the amount to paisa
-        int convertedAmount = request.getAmount()
-                .multiply(BigDecimal.valueOf(100)).intValue();
+        // Convert the amount to paise safely without int overflow
+        long convertedAmount = request.getAmount()
+                .multiply(BigDecimal.valueOf(100)).longValueExact();
 
         JSONObject orderRequest = new JSONObject();
         orderRequest.put("amount", convertedAmount);
         orderRequest.put("currency", "INR");
         orderRequest.put("receipt", "rcpt_" + System.currentTimeMillis() + UUID.randomUUID().toString()
-                .replace("-", "").substring(0,10));
+                .replace("-", "").substring(0, 10));
 
         Order razorpayOrder = razorpayClient.orders.create(orderRequest);
 
         log.info("Razorpay order created: {}", razorpayOrder.get("id").toString());
 
-        //Save payment record in DB
+        // Save payment record in DB
         Payment payment = new Payment();
         payment.setRazorpayOrderId(razorpayOrder.get("id").toString());
         payment.setAccountNumber(request.getAccountNumber());
@@ -89,32 +95,54 @@ public class PaymentService {
 
     }
 
-    public void handleWebhook(Map<String, Object> payload){
-        log.info("Received Razorpay webhook: {}" , payload.get("event"));
+    public void handleWebhook(String rawPayload, String signature) {
+        if (webhookSecret != null && !webhookSecret.isBlank()) {
+            if (signature == null || signature.isBlank()) {
+                throw new SecurityException("Missing X-Razorpay-Signature header");
+            }
+            try {
+                boolean valid = Utils.verifyWebhookSignature(rawPayload, signature, webhookSecret);
+                if (!valid) {
+                    throw new SecurityException("Webhook signature verification failed");
+                }
+            } catch (RazorpayException e) {
+                throw new SecurityException("Webhook signature verification error: " + e.getMessage(), e);
+            }
+        } else {
+            log.warn("RAZORPAY_WEBHOOK_SECRET is not set; skipping webhook signature verification");
+        }
 
-        String event = (String) payload.get("event");
+        JSONObject root = new JSONObject(rawPayload);
+        String event = root.optString("event", "");
+        log.info("Received Razorpay webhook: {}", event);
 
-        if("payment.captured".equals(event)){
-            handlePaymentSuccess(payload);
+        if ("payment.captured".equals(event)) {
+            handlePaymentSuccess(root);
         } else if ("payment.failed".equals(event)) {
-            handlePaymentFailure(payload);
+            handlePaymentFailure(root);
         }
     }
 
-    private void handlePaymentSuccess(Map<String, Object> payload){
-        try{
-            Map<String, Object> paymentData = extractPaymentData(payload);
-            String orderId = (String) paymentData.get("order_id");
-            String paymentId = (String) paymentData.get("payment_id");
+    private void handlePaymentSuccess(JSONObject root) {
+        try {
+            JSONObject paymentData = extractPaymentData(root);
+            if (paymentData == null) {
+                log.error("Invalid Razorpay payment.captured payload: missing payment entity");
+                return;
+            }
+            String orderId = paymentData.optString("order_id", "");
+            String paymentId = paymentData.has("id")
+                    ? paymentData.optString("id", "")
+                    : paymentData.optString("payment_id", "");
 
             Payment payment = paymentRepository.findByRazorpayOrderId(orderId)
-                    .orElseThrow(() -> new RuntimeException("Payment not found for order: {}" + orderId));
+                    .orElseThrow(() -> new RuntimeException("Payment not found for order: " + orderId));
 
             payment.setRazorpayPaymentId(paymentId);
             payment.setPaymentStatus(PaymentStatus.COMPLETED);
             paymentRepository.save(payment);
 
-            //publish event to kafka after completed
+            // Publish event to Kafka after payment is completed
             Map<String, Object> event = new HashMap<>();
             event.put("paymentId", payment.getId());
             event.put("accountNumber", payment.getAccountNumber());
@@ -126,23 +154,27 @@ public class PaymentService {
             log.info("Payment completed: {}", payment.getId());
 
         } catch (Exception e) {
-            log.error("Error handling payment success " + e.getMessage());
+            log.error("Error handling payment success: {}", e.getMessage());
         }
     }
 
-    private void handlePaymentFailure(Map<String, Object> payload){
-        try{
-            Map<String, Object> paymentData = extractPaymentData(payload);
-            String orderId = (String) paymentData.get("order_id");
+    private void handlePaymentFailure(JSONObject root) {
+        try {
+            JSONObject paymentData = extractPaymentData(root);
+            if (paymentData == null) {
+                log.error("Invalid Razorpay payment.failed payload: missing payment entity");
+                return;
+            }
+            String orderId = paymentData.optString("order_id", "");
 
             Payment payment = paymentRepository.findByRazorpayOrderId(orderId)
-                    .orElseThrow(() -> new RuntimeException("Payment not found for order: {}" + orderId));
+                    .orElseThrow(() -> new RuntimeException("Payment not found for order: " + orderId));
 
             payment.setPaymentStatus(PaymentStatus.FAILED);
             payment.setFailureReason("Payment failed via Razorpay");
             paymentRepository.save(payment);
 
-            //publish event to kafka after completed
+            // Publish event to Kafka after payment failed
             Map<String, Object> event = new HashMap<>();
             event.put("paymentId", payment.getId());
             event.put("accountNumber", payment.getAccountNumber());
@@ -151,19 +183,23 @@ public class PaymentService {
 
             kafkaTemplate.send(PAYMENT_FAILED_TOPIC, payment.getId(), event);
 
-            log.warn("Payment Failed: {} " + payment.getId());
+            log.warn("Payment failed: {}", payment.getId());
 
         } catch (Exception e) {
-            log.error("Error handling payment failure " + e.getMessage());
+            log.error("Error handling payment failure: {}", e.getMessage());
         }
     }
 
-    private Map<String, Object> extractPaymentData(Map<String, Object> payload){
-        Map<String, Object> entity = (Map<String, Object>) payload.get("payload");
-
-        Map<String, Object> paymentWrapper = (Map<String, Object>) entity.get("payment");
-
-        return (Map<String, Object>) paymentWrapper.get("entity");
+    private JSONObject extractPaymentData(JSONObject root) {
+        JSONObject payloadObj = root.optJSONObject("payload");
+        if (payloadObj == null) {
+            return null;
+        }
+        JSONObject paymentWrapper = payloadObj.optJSONObject("payment");
+        if (paymentWrapper == null) {
+            return null;
+        }
+        return paymentWrapper.optJSONObject("entity");
     }
 
 }

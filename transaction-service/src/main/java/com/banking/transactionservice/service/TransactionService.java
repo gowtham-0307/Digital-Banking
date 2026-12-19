@@ -44,24 +44,36 @@ public class TransactionService {
     Publish event to kafka for Fraud Check
      */
 
+
     public TransactionResponse transfer(TransferRequest request){
         log.info("SAGA Start Transfer {} -> {} amount is {} ",
                 request.getSenderAccountNumber(), request.getReceiverAccountNumber(), request.getAmount());
 
-        // SAGA step 1: Deduct from sender
-        accountServiceClient.deductBalance(request.getSenderAccountNumber(), request.getAmount());
-
+        // Persist transaction first as PENDING so a debit failure/crash is always auditable
         Transaction transaction = new Transaction();
         transaction.setSenderAccountNumber(request.getSenderAccountNumber());
         transaction.setReceiverAccountNumber(request.getReceiverAccountNumber());
         transaction.setAmount(request.getAmount());
         transaction.setTransactionType(TransactionType.TRANSFER);
-        transaction.setStatus(TransactionStatus.PROCESSING);
+        transaction.setStatus(TransactionStatus.PENDING);
         transaction.setDescription(request.getDescription());
         transaction.setReferenceNumber(UUID.randomUUID().toString());
 
         Transaction savedTransaction = transactionRepository.save(transaction);
-        log.info("Transaction saved as PROCESSING: {}", transaction.getId());
+
+        // SAGA step 1: Deduct from sender
+        try {
+            accountServiceClient.deductBalance(request.getSenderAccountNumber(), request.getAmount());
+        } catch (Exception e) {
+            savedTransaction.setStatus(TransactionStatus.FAILED);
+            savedTransaction.setFailureReason("Debit failed: " + e.getMessage());
+            transactionRepository.save(savedTransaction);
+            throw e;
+        }
+
+        savedTransaction.setStatus(TransactionStatus.PROCESSING);
+        savedTransaction = transactionRepository.save(savedTransaction);
+        log.info("Transaction saved as PROCESSING: {}", savedTransaction.getId());
 
         //SAGA step 2: Publish for FRAUD check
         TransactionInitiatedEvent event = new TransactionInitiatedEvent(
@@ -97,7 +109,7 @@ public class TransactionService {
         Transaction transaction = transactionRepository.findById(transactionId)
                 .orElseThrow(() -> new RuntimeException("Transaction not found: " + transactionId));
 
-        String otpKey = "verification:otp" + transactionId;
+        String otpKey = "verification:otp:" + transactionId;
         String storedOtp = redisTemplate.opsForValue().get(otpKey);
 
         if(storedOtp == null){
@@ -124,10 +136,10 @@ public class TransactionService {
     private void compensateTransaction(Transaction transaction, String reason){
         log.warn("SAGA Compensation - refunding: {} amount: {}", transaction.getSenderAccountNumber(), transaction.getAmount() );
 
-        // Credit money back to the sender synchronously
-        accountServiceClient.creditBalance(transaction.getSenderAccountNumber(), transaction.getAmount());
+        // Refund money back to the sender synchronously (allowed even if account is BLOCKED)
+        accountServiceClient.refundBalance(transaction.getSenderAccountNumber(), transaction.getAmount());
         transaction.setStatus(TransactionStatus.FLAGGED);
-        transaction.setFailureReason(reason + "SAGA compensation executed, amount refunded at - " + LocalDateTime.now());
+        transaction.setFailureReason(reason + " | SAGA compensation executed, amount refunded at " + LocalDateTime.now());
         transactionRepository.save(transaction);
 
         // PUBLISH refund event - Notification will alert the sender
@@ -145,15 +157,17 @@ public class TransactionService {
     }
 
     private void blockAccountAndCompensate(Transaction transaction, String reason){
-        // PUBLISH fraud.detected -> Account Service will block the account
+        // PUBLISH fraud.detected -> Account Service will block the account & Notification will alert user
         Map<String, Object> fraudEvent = new HashMap<>();
         fraudEvent.put("transactionId", transaction.getId());
+        fraudEvent.put("accountNumber", transaction.getSenderAccountNumber());
         fraudEvent.put("senderAccountNumber", transaction.getSenderAccountNumber());
+        fraudEvent.put("amount", transaction.getAmount());
         fraudEvent.put("reason", reason);
 
         kafkaTemplate.send(FRAUD_DETECTED_TOPIC, transaction.getSenderAccountNumber(), fraudEvent);
 
-        log.info("fraud.detected published - account: {}  will be blocked. kindly contact the branch",
+        log.info("fraud.detected published - account: {} will be blocked. kindly contact the branch",
                 transaction.getSenderAccountNumber());
 
         // SAGA Compensation - refund sender
@@ -184,7 +198,7 @@ public class TransactionService {
                 .orElseThrow(() -> new RuntimeException("Transaction not found: " + transactionId));
 
         if(transaction.getStatus() != TransactionStatus.PROCESSING){
-            log.warn("Transaction {} is not processing - Skipping " , transactionRepository);
+            log.warn("Transaction {} is not processing - Skipping", transactionId);
             return;
         }
 
@@ -207,4 +221,5 @@ public class TransactionService {
 
         return response;
     }
+
 }

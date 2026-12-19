@@ -11,6 +11,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Service;
 
+import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -26,6 +27,7 @@ public class TransactionEventConsumer {
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
     private static final long OTP_EXPIRY_MINUTES = 5;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private static final String TRANSACTION_OTP_GENERATED_TOPIC = "transaction.otp.generated";
 
@@ -46,15 +48,15 @@ Generate OTP and ask user to verify
                     .orElseThrow(() -> new RuntimeException("No transaction found : " + transactionId));
 
             if(transaction.getStatus() != TransactionStatus.PROCESSING){
-                log.warn("Transaction {} is not processing - Skipping " , transactionRepository);
+                log.warn("Transaction {} is not processing - Skipping", transactionId);
                 return;
             }
 
-            // If processing - Generate 6 digit OTP
-            String otp = String.format("%06d", (int) (Math.random() * 900000 + 100000));
+            // If processing - Generate cryptographically secure 6 digit OTP
+            String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
 
             // Store otp in redis - expires in 5 mins
-            String otpKey = "verification:otp" + transactionId;
+            String otpKey = "verification:otp:" + transactionId;
             redisTemplate.opsForValue().set(otpKey, otp, OTP_EXPIRY_MINUTES, TimeUnit.MINUTES);
 
             // update status

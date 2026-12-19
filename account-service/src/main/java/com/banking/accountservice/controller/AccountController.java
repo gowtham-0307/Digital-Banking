@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/accounts")
@@ -25,9 +26,15 @@ public class AccountController {
         return ResponseEntity.status(HttpStatus.CREATED).body(accountService.createAccount(request));
     }
 
+
     @GetMapping("/{accountNumber}")
     public ResponseEntity<AccountResponse> getAccount(@PathVariable String accountNumber) {
         return ResponseEntity.status(HttpStatus.OK).body(accountService.getAccount(accountNumber));
+    }
+
+    @GetMapping("/allaccounts")
+    public ResponseEntity<List<AccountResponse>> getAllAccounts() {
+        return ResponseEntity.status(HttpStatus.OK).body(accountService.getAllAccounts());
     }
 
     @GetMapping("/{accountNumber}/balance")
@@ -68,5 +75,11 @@ public class AccountController {
     public ResponseEntity<String> creditBalance(@PathVariable String accountNumber, @RequestParam BigDecimal amount) {
         accountService.creditBalance(accountNumber, amount);
         return ResponseEntity.status(HttpStatus.OK).body("Balance credited successfully");
+    }
+
+    @PutMapping("/{accountNumber}/refund")
+    public ResponseEntity<String> refundBalance(@PathVariable String accountNumber, @RequestParam BigDecimal amount) {
+        accountService.refundBalance(accountNumber, amount);
+        return ResponseEntity.status(HttpStatus.OK).body("Balance refunded successfully");
     }
 }

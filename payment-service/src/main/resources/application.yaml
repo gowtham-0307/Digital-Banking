@@ -2,7 +2,7 @@ spring:
   application:
     name: payment-service
   datasource:
-    url: jdbc:mysql://localhost:3306/paymentsdb?createDatabaseIfNotExist=true
+    url: ${DB_URL:jdbc:mysql://localhost:3306/paymentsdb?createDatabaseIfNotExist=true}
     username: root
     password: 1234
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -18,15 +18,16 @@ spring:
 
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
 
 server:
   port: 8083
 
 #Razorpay configuration
 razorpay:
-  key-id: rzp_test_U8fziApju4gXgE
-  key-secret: sw35eI71xuOoSuGiNEjiKhvL
+  key-id: ${RAZORPAY_KEY_ID:}
+  key-secret: ${RAZORPAY_KEY_SECRET:}
+  webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
 
 management:
   endpoints:

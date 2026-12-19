@@ -3,8 +3,8 @@ spring:
     name: fraud-detection-service
   data:
     redis:
-      host: localhost
-      post: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
   kafka:
     bootstrap-servers: localhost:9092
 

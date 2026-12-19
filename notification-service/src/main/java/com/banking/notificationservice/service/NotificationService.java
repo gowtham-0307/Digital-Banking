@@ -14,19 +14,18 @@ public class NotificationService {
     @KafkaListener(topics = "transaction.otp.generated")
     public void consumeOtpGenerated(@Payload Map<String, Object> payload){
         try {
-            String accountNumber = (String)payload.get("accountNumber");
-            String otp = (String)payload.get("otp");
-            String transactionId = (String)payload.get("transactionId");
-            String amount = payload.get("amount").toString();
-            String reason = (String)payload.get("reason");
+            String accountNumber = String.valueOf(payload.getOrDefault("accountNumber", "UNKNOWN"));
+            String otp = String.valueOf(payload.getOrDefault("otp", ""));
+            String amount = valueOrDefault(payload, "amount", "N/A");
+            String reason = String.valueOf(payload.getOrDefault("reason", "Suspicious activity"));
 
             sendAlert(accountNumber,
                     "TRANSACTION VERIFICATION REQUIRED",
                     String.format("Suspicious activity detected on your account. " +
-                            "Reason: %s" +
-                            "A transaction of %s is pending verification. "+
-                            "Your OTP is %s. Valid for 5 mins" +
-                            "If this wasn't you - ignore this message.  ",
+                            "Reason: %s. " +
+                            "A transaction of %s is pending verification. " +
+                            "Your OTP is %s (valid for 5 minutes). " +
+                            "If this wasn't you, ignore this message.",
                             reason, amount, otp
                     )
             );
@@ -62,15 +61,16 @@ public class NotificationService {
     @KafkaListener(topics = "fraud.detected")
     public void consumeFraudDetected(@Payload Map<String, Object> payload){
         try{
-            String accountNumber = (String)payload.get("accountNumber");
-            String reason = (String)payload.get("reason");
-            String amount = payload.get("amount").toString();
+            String accountNumber = String.valueOf(
+                    payload.getOrDefault("accountNumber", payload.getOrDefault("senderAccountNumber", "UNKNOWN")));
+            String reason = String.valueOf(payload.getOrDefault("reason", "Suspicious activity"));
+            String amount = valueOrDefault(payload, "amount", "N/A");
 
             sendAlert(accountNumber,
                     "SUSPICIOUS ACTIVITY DETECTED",
                     String.format("Suspicious activity detected on your account. "
-                            + "Reason: %s" + "A transaction of %s is pending verification. "
-                            + "If this wasn't you - please contact our support immediately.  ",
+                            + "Reason: %s. A transaction of %s was flagged. "
+                            + "If this wasn't you, please contact support immediately.",
                             reason, amount));
 
 
@@ -101,13 +101,14 @@ public class NotificationService {
     @KafkaListener(topics = "payment.completed")
     public void consumePaymentCompleted(@Payload Map<String, Object> payload){
         try{
-            String accountNumber = (String)payload.get("accountNumber");
-            String amount = payload.get("amount").toString();
+            String accountNumber = String.valueOf(payload.getOrDefault("accountNumber", "UNKNOWN"));
+            String amount = valueOrDefault(payload, "amount", "N/A");
+            String razorpayPaymentId = String.valueOf(payload.getOrDefault("razorpayPaymentId", "N/A"));
 
             sendAlert(accountNumber,
                     "PAYMENT SUCCESSFUL",
-                    String.format("Your payment of %s has been completed successfully."
-                            , "Razorpay Id %s", amount, payload.get("razorpayPaymentId")));
+                    String.format("Your payment of %s has been completed successfully. Razorpay Id: %s",
+                            amount, razorpayPaymentId));
 
 
         }catch (Exception e){
@@ -132,12 +133,17 @@ public class NotificationService {
         }
     }
 
-    private void sendAlert(String accountNumber, String subject, String message){
+    private String valueOrDefault(Map<String, Object> payload, String key, String defaultValue) {
+        Object value = payload.get(key);
+        return value != null ? value.toString() : defaultValue;
+    }
+
+    private void sendAlert(String accountNumber, String subject, String message) {
 
         log.info("-----------------------------------");
-        log.info("Account Number" + accountNumber);
-        log.info("Subject" + subject);
-        log.info("Message" + message);
+        log.info("Account Number: {}", accountNumber);
+        log.info("Subject: {}", subject);
+        log.info("Message: {}", message);
         log.info("-----------------------------------");
     }
 }

@@ -23,7 +23,7 @@ public class TransactionController {
     public ResponseEntity<TransactionResponse> transfer(@Valid @RequestBody TransferRequest request){
         return ResponseEntity.status(HttpStatus.CREATED).body(transactionService.transfer(request));
     }
-
+    
     @GetMapping("/{transactionId}")
     public ResponseEntity<TransactionResponse> getTransaction(@PathVariable String transactionId){
         return ResponseEntity.ok(transactionService.getTransaction(transactionId));

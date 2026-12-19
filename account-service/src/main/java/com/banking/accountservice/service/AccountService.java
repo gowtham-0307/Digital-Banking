@@ -9,9 +9,12 @@ import com.banking.accountservice.repository.AccountRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.security.SecureRandom;
+import java.util.List;
+import java.util.stream.Collectors;
 
 @Service
 @Slf4j
@@ -54,6 +57,14 @@ public class AccountService {
         return mapToResponse(account);
     }
 
+    public List<AccountResponse> getAllAccounts(){
+        log.info("Fetching all the accounts");
+        return accountRepository.findAll()
+                .stream()
+                .map(account -> (mapToResponse(account)))
+                .collect(Collectors.toList());
+    }
+
     public BigDecimal getBalance(String accountNumber) {
         log.info("Fetching balance for: {}", accountNumber);
         Account account = accountRepository.findByAccountNumber(accountNumber)
@@ -65,6 +76,7 @@ public class AccountService {
     BLOCK ACCOUNT ENDPOINT - Called by Fraud Detection Service when suspicious activity is detected
      */
 
+    @Transactional
     public void blockAccount(String accountNumber) {
         log.info("Blocking account: {}", accountNumber);
         Account account = accountRepository.findByAccountNumber(accountNumber)
@@ -81,6 +93,7 @@ public class AccountService {
     If the account has sufficient balance, it will block the amount and return a success response.
     If the account does not have sufficient balance, it will return a failure response.
      */
+    @Transactional
     public void deductBalance(String accountNumber, BigDecimal amount) {
         log.info("Deducting balance from account: {}", accountNumber);
         Account account = accountRepository.findByAccountNumber(accountNumber)
@@ -90,21 +103,20 @@ public class AccountService {
             throw new RuntimeException("Account is not active. Cannot perform transactions.");
         }
 
-        if(account.getBalance().compareTo(amount) < 0) {
+        if (account.getBalance().compareTo(amount) < 0) {
             log.warn("Insufficient balance in account: {}", accountNumber);
             throw new RuntimeException("Insufficient balance in account: " + accountNumber);
         }
         account.setBalance(account.getBalance().subtract(amount));
         accountRepository.save(account);
-        log.info("Balance deducted successfully from account: {}", accountNumber +
-                "The new balance is: " + account.getBalance());
+        log.info("Balance deducted successfully from account: {}. New balance: {}", accountNumber, account.getBalance());
     }
 
     /*
     SAGA Step 4: Credit Balance to Account Service
-    Called by Transaction Service when transaction is compensated.
+    Called by Transaction Service / Kafka consumer when transaction completes.
      */
-
+    @Transactional
     public void creditBalance(String accountNumber, BigDecimal amount) {
         log.info("Crediting {} to account: {}", amount, accountNumber);
         Account account = accountRepository.findByAccountNumber(accountNumber)
@@ -115,8 +127,25 @@ public class AccountService {
         }
         account.setBalance(account.getBalance().add(amount));
         accountRepository.save(account);
-        log.info("Balance credited successfully to account: {}", accountNumber +
-                "The new balance is: " + account.getBalance());
+        log.info("Balance credited successfully to account: {}. New balance: {}", accountNumber, account.getBalance());
+    }
+
+    /*
+    SAGA Compensating Refund: Allowed for ACTIVE or BLOCKED accounts so a concurrent
+    fraud block cannot prevent refunding a sender's deducted amount.
+     */
+    @Transactional
+    public void refundBalance(String accountNumber, BigDecimal amount) {
+        log.info("Refunding {} to account: {}", amount, accountNumber);
+        Account account = accountRepository.findByAccountNumber(accountNumber)
+                .orElseThrow(() -> new RuntimeException("Account not found for account number: " + accountNumber));
+        if (account.getAccountStatus() == AccountStatus.CLOSED) {
+            log.warn("Attempt to refund balance to closed account: {}", accountNumber);
+            throw new RuntimeException("Account is closed. Cannot refund balance.");
+        }
+        account.setBalance(account.getBalance().add(amount));
+        accountRepository.save(account);
+        log.info("Balance refunded successfully to account: {}. New balance: {}", accountNumber, account.getBalance());
     }
 
 
